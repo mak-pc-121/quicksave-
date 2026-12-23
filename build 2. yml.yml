@@ -1,0 +1,382 @@
+name: Build QuickSave APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Generate the project
+        run: |
+          mkdir -p app/src/main/java/me/quicksave
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'QuickSave'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx3g
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'me.quicksave'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'me.quicksave'
+                  minSdk 29
+                  targetSdk 33
+                  versionCode 1
+                  versionName '1.0'
+                  ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+              }
+              packaging { jniLibs { useLegacyPackaging true } }
+          }
+          dependencies {
+              implementation 'io.github.junkfood02.youtubedl-android:library:0.18.1'
+              implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <application android:label="QuickSave" android:extractNativeLibs="true" android:allowBackup="false"
+                  android:icon="@android:drawable/stat_sys_download_done">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".ShareActivity" android:exported="true"
+                      android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <data android:mimeType="text/plain"/>
+                      </intent-filter>
+                  </activity>
+                  <activity android:name=".LoginActivity" android:exported="false"/>
+                  <service android:name=".DownloadService" android:exported="false"/>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/me/quicksave/MainActivity.java <<'EOF'
+          package me.quicksave;
+
+          import android.app.Activity;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.widget.Button;
+          import com.yausername.youtubedl_android.YoutubeDL;
+
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  Button update = new Button(this);
+                  update.setText("Update yt-dlp");
+                  update.setOnClickListener(v -> {
+                      update.setEnabled(false);
+                      update.setText("Updating...");
+                      new Thread(() -> {
+                          String result;
+                          try {
+                              YoutubeDL.getInstance().init(getApplicationContext());
+                              YoutubeDL.getInstance().updateYoutubeDL(getApplicationContext(),
+                                      YoutubeDL.UpdateChannel._STABLE);
+                              result = "yt-dlp is up to date";
+                          } catch (Exception e) {
+                              result = "Update failed: " + e.getMessage();
+                          }
+                          String text = result;
+                          runOnUiThread(() -> { update.setText(text); update.setEnabled(true); });
+                      }).start();
+                  });
+                  Button login = new Button(this);
+                  login.setText("Log in to X");
+                  login.setOnClickListener(v -> startActivity(
+                          new android.content.Intent(this, LoginActivity.class)));
+                  Button logout = new Button(this);
+                  logout.setText("Log out");
+                  logout.setOnClickListener(v -> {
+                      new java.io.File(getNoBackupFilesDir(), "cookies.txt").delete();
+                      android.webkit.CookieManager.getInstance().removeAllCookies(null);
+                      android.widget.Toast.makeText(this, "Logged out", 0).show();
+                  });
+                  android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+                  layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+                  layout.setFitsSystemWindows(true);
+                  layout.addView(login);
+                  layout.addView(update);
+                  layout.addView(logout);
+                  setContentView(layout);
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/me/quicksave/LoginActivity.java <<'EOF'
+          package me.quicksave;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.CookieManager;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.Toast;
+          import java.io.File;
+          import java.io.FileWriter;
+
+          public class LoginActivity extends Activity {
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(LinearLayout.VERTICAL);
+                  layout.setFitsSystemWindows(true);
+                  Button done = new Button(this);
+                  done.setText("I am logged in: save");
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  web.setWebViewClient(new WebViewClient());
+                  done.setOnClickListener(v -> save());
+                  layout.addView(done);
+                  layout.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(layout);
+                  web.loadUrl("https://x.com/i/flow/login");
+              }
+
+              private void save() {
+                  String cookies = CookieManager.getInstance().getCookie("https://x.com");
+                  if (cookies == null || !cookies.contains("auth_token=")) {
+                      Toast.makeText(this, "Not logged in yet", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  try (FileWriter out = new FileWriter(new File(getNoBackupFilesDir(), "cookies.txt"))) {
+                      out.write("# Netscape HTTP Cookie File\n");
+                      for (String pair : cookies.split("; ")) {
+                          String[] p = pair.split("=", 2);
+                          if (p.length == 2)
+                              out.write(".x.com\tTRUE\t/\tTRUE\t2147483647\t" + p[0] + "\t" + p[1] + "\n");
+                      }
+                      Toast.makeText(this, "Login saved", Toast.LENGTH_SHORT).show();
+                      finish();
+                  } catch (java.io.IOException e) {
+                      Toast.makeText(this, "Could not save login", Toast.LENGTH_LONG).show();
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/me/quicksave/ShareActivity.java <<'EOF'
+          package me.quicksave;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.widget.Toast;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          public class ShareActivity extends Activity {
+              private static final Pattern LINK = Pattern.compile(
+                      "https?://(?:(?:www|mobile)\\.)?(?:x|twitter)\\.com/\\S+/status/\\d+\\S*");
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  String text = getIntent().getStringExtra(Intent.EXTRA_TEXT);
+                  Matcher m = LINK.matcher(text == null ? "" : text);
+                  if (m.find()) {
+                      startForegroundService(new Intent(this, DownloadService.class)
+                              .putExtra("url", m.group()));
+                      Toast.makeText(this, "Saving...", Toast.LENGTH_SHORT).show();
+                  } else {
+                      Toast.makeText(this, "Not an X post link", Toast.LENGTH_LONG).show();
+                  }
+                  finish();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/me/quicksave/DownloadService.java <<'EOF'
+          package me.quicksave;
+
+          import android.app.*;
+          import android.content.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.MediaStore;
+          import com.yausername.ffmpeg.FFmpeg;
+          import com.yausername.youtubedl_android.YoutubeDL;
+          import com.yausername.youtubedl_android.YoutubeDLRequest;
+          import java.io.*;
+          import java.nio.file.Files;
+          import java.util.concurrent.*;
+
+          public class DownloadService extends Service {
+              private final ExecutorService queue = Executors.newSingleThreadExecutor();
+
+              @Override public int onStartCommand(Intent intent, int flags, int startId) {
+                  getSystemService(NotificationManager.class).createNotificationChannel(
+                          new NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, note("Downloading...", true));
+                  String url = intent.getStringExtra("url");
+                  queue.execute(() -> {
+                      String result;
+                      try {
+                          result = "Saved " + download(url, startId) + " video(s) to Movies/XVideos";
+                      } catch (Exception e) {
+                          result = "Failed: " + e.getMessage();
+                      }
+                      getSystemService(NotificationManager.class).notify(100 + startId, note(result, false));
+                      stopSelf(startId);
+                  });
+                  return START_NOT_STICKY;
+              }
+
+              private int download(String url, int id) throws Exception {
+                  YoutubeDL.getInstance().init(getApplicationContext());
+                  FFmpeg.getInstance().init(getApplicationContext());
+                  File dir = new File(getCacheDir(), "job" + id + "_" + System.currentTimeMillis());
+                  dir.mkdirs();
+                  try {
+                      YoutubeDLRequest request = new YoutubeDLRequest(url);
+                      request.addOption("-f", "bv*+ba/b");
+                      request.addOption("-S", "res,proto:https");
+                      request.addOption("--merge-output-format", "mp4");
+                      request.addOption("--remux-video", "mp4");
+                      request.addOption("--no-mtime");
+                      request.addOption("-o", dir.getAbsolutePath() + "/%(uploader_id)s_%(id)s.%(ext)s");
+                      File cookies = new File(getNoBackupFilesDir(), "cookies.txt");
+                      if (cookies.exists()) request.addOption("--cookies", cookies.getAbsolutePath());
+                      Exception direct = null;
+                      try {
+                          YoutubeDL.getInstance().execute(request);
+                      } catch (Exception e) {
+                          direct = e;
+                      }
+                      // discard half-finished pieces from a failed attempt
+                      if (direct != null) for (File f : dir.listFiles()) f.delete();
+                      int saved = 0;
+                      for (File f : dir.listFiles()) {
+                          if (f.getName().endsWith(".mp4")) { publish(f); saved++; }
+                      }
+                      if (saved == 0) {
+                          saved = fromMirror(url, dir);
+                          if (saved == 0) throw new IOException(direct != null
+                                  ? direct.getMessage() : "No video found in this post");
+                      }
+                      return saved;
+                  } finally {
+                      File[] left = dir.listFiles();
+                      if (left != null) for (File f : left) f.delete();
+                      dir.delete();
+                  }
+              }
+
+              // Login-free fallback: public mirror services
+              private int fromMirror(String url, File dir) {
+                  java.util.regex.Matcher m = java.util.regex.Pattern.compile("/status/(\\d+)").matcher(url);
+                  if (!m.find()) return 0;
+                  String id = m.group(1);
+                  for (String host : new String[]{"api.fxtwitter.com", "api.vxtwitter.com"}) {
+                      try {
+                          org.json.JSONObject root;
+                          try (InputStream in = open("https://" + host + "/i/status/" + id)) {
+                              ByteArrayOutputStream body = new ByteArrayOutputStream();
+                              byte[] buffer = new byte[8192];
+                              for (int n; (n = in.read(buffer)) > 0; ) body.write(buffer, 0, n);
+                              root = new org.json.JSONObject(body.toString("UTF-8"));
+                          }
+                          boolean fx = host.contains("fx");
+                          org.json.JSONArray list = fx
+                                  ? root.getJSONObject("tweet").getJSONObject("media").getJSONArray("videos")
+                                  : root.getJSONArray("media_extended");
+                          int saved = 0;
+                          for (int i = 0; i < list.length(); i++) {
+                              org.json.JSONObject item = list.getJSONObject(i);
+                              if (!fx && "image".equals(item.optString("type"))) continue;
+                              File file = new File(dir, id + "_" + (i + 1) + ".mp4");
+                              try (InputStream in = open(item.getString("url"))) {
+                                  Files.copy(in, file.toPath(),
+                                          java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                              }
+                              publish(file);
+                              saved++;
+                          }
+                          if (saved > 0) return saved;
+                      } catch (Exception ignored) {
+                          // try the next mirror
+                      }
+                  }
+                  return 0;
+              }
+
+              private InputStream open(String address) throws IOException {
+                  java.net.HttpURLConnection c =
+                          (java.net.HttpURLConnection) new java.net.URL(address).openConnection();
+                  c.setRequestProperty("User-Agent", "QuickSave/1.0 (personal use)");
+                  c.setConnectTimeout(20000);
+                  c.setReadTimeout(60000);
+                  return c.getInputStream();
+              }
+
+              private void publish(File file) throws IOException {
+                  ContentValues values = new ContentValues();
+                  values.put(MediaStore.Video.Media.DISPLAY_NAME, file.getName());
+                  values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                  values.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/XVideos");
+                  ContentResolver resolver = getContentResolver();
+                  Uri uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+                  if (uri == null) throw new IOException("Could not create the video file");
+                  try (OutputStream out = resolver.openOutputStream(uri)) {
+                      Files.copy(file.toPath(), out);
+                  } catch (IOException e) {
+                      resolver.delete(uri, null, null);
+                      throw e;
+                  }
+              }
+
+              private Notification note(String text, boolean busy) {
+                  return new Notification.Builder(this, "dl")
+                          .setSmallIcon(busy ? android.R.drawable.stat_sys_download
+                                  : android.R.drawable.stat_sys_download_done)
+                          .setContentTitle("QuickSave")
+                          .setContentText(text)
+                          .setStyle(new Notification.BigTextStyle().bigText(text))
+                          .setProgress(0, 0, busy)
+                          .build();
+              }
+
+              @Override public IBinder onBind(Intent intent) { return null; }
+          }
+          EOF
+
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuickSave-apk
+          path: app/build/outputs/apk/debug/*.apk
